@@ -1,186 +1,138 @@
+import torch
 import yaml
 import argparse
+import os
+import time
 import numpy as np
 from tqdm import tqdm
 from torch.optim import Adam
-from dataset.mnist_dataset import MnistDataset
-from dataset.celeb_dataset import CelebDataset
+from dataset.mammography_clscon_dataset import MammographyClsconDataset
 from torch.utils.data import DataLoader
 from models.unet_cond_base import Unet
 from models.vqvae import VQVAE
 from scheduler.linear_noise_scheduler import LinearNoiseScheduler
-from utils.text_utils import *
-from utils.config_utils import *
-from utils.diffusion_utils import *
 
-device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
-
+device = torch.device('cuda:0' if torch.cuda.is_available() else 'cpu')
 
 def train(args):
-    # Read the config file #
+    # Load the config file
     with open(args.config_path, 'r') as file:
         try:
             config = yaml.safe_load(file)
         except yaml.YAMLError as exc:
             print(exc)
     print(config)
-    ########################
-    
+
     diffusion_config = config['diffusion_params']
-    dataset_config = config['dataset_params']
+    dataset_config = config['dataset_config']
     diffusion_model_config = config['ldm_params']
     autoencoder_model_config = config['autoencoder_params']
     train_config = config['train_params']
-    
-    ########## Create the noise scheduler #############
+
+    # Create the noise scheduler
     scheduler = LinearNoiseScheduler(num_timesteps=diffusion_config['num_timesteps'],
                                      beta_start=diffusion_config['beta_start'],
                                      beta_end=diffusion_config['beta_end'])
-    ###############################################
-    
-    # Instantiate Condition related components
-    text_tokenizer = None
-    text_model = None
-    empty_text_embed = None
-    condition_types = []
-    condition_config = get_config_value(diffusion_model_config, key='condition_config', default_value=None)
-    if condition_config is not None:
-        assert 'condition_types' in condition_config, \
-            "condition type missing in conditioning config"
-        condition_types = condition_config['condition_types']
-        if 'text' in condition_types:
-            validate_text_config(condition_config)
-            with torch.no_grad():
-                # Load tokenizer and text model based on config
-                # Also get empty text representation
-                text_tokenizer, text_model = get_tokenizer_and_model(condition_config['text_condition_config']
-                                                                     ['text_embed_model'], device=device)
-                empty_text_embed = get_text_representation([''], text_tokenizer, text_model, device)
-            
-    im_dataset_cls = {
-        'mnist': MnistDataset,
-        'celebhq': CelebDataset,
-    }.get(dataset_config['name'])
-    
-    im_dataset = im_dataset_cls(split='train',
-                                im_path=dataset_config['im_path'],
-                                im_size=dataset_config['im_size'],
-                                im_channels=dataset_config['im_channels'],
-                                use_latents=True,
-                                latent_path=os.path.join(train_config['task_name'],
-                                                         train_config['vqvae_latent_dir_name']),
-                                condition_config=condition_config)
-    
+
+    # Initialize the dataset
+    im_dataset = MammographyClsconDataset(
+        split='train',
+        im_path=dataset_config['im_path'],
+        im_size=dataset_config['im_size'],
+        im_channels=dataset_config['im_channels'],
+        use_latents=train_config['use_latents'],
+        latent_path=train_config.get('vqvae_latent_dir_name', None)
+    )
+
     data_loader = DataLoader(im_dataset,
                              batch_size=train_config['ldm_batch_size'],
                              shuffle=True)
-    
-    # Instantiate the unet model
+
+    # Instantiate the conditional model
     model = Unet(im_channels=autoencoder_model_config['z_channels'],
                  model_config=diffusion_model_config).to(device)
     model.train()
-    
-    vae = None
-    # Load VAE ONLY if latents are not to be saved or some are missing
-    if not im_dataset.use_latents:
-        print('Loading vqvae model as latents not present')
+
+    # Load VQ-VAE model if not using precomputed latents
+    if not train_config['use_latents']:
+        print('Using VQ-VAE model for latent encoding during training...')
         vae = VQVAE(im_channels=dataset_config['im_channels'],
                     model_config=autoencoder_model_config).to(device)
         vae.eval()
-        # Load vae if found
-        if os.path.exists(os.path.join(train_config['task_name'],
-                                       train_config['vqvae_autoencoder_ckpt_name'])):
-            print('Loaded vae checkpoint')
-            vae.load_state_dict(torch.load(os.path.join(train_config['task_name'],
-                                                        train_config['vqvae_autoencoder_ckpt_name']),
-                                           map_location=device))
+        if os.path.exists(train_config['vqvae_autoencoder_ckpt_name']):
+            print('Loaded VQ-VAE checkpoint.')
+            vae.load_state_dict(torch.load(train_config['vqvae_autoencoder_ckpt_name'], map_location=device))
         else:
-            raise Exception('VAE checkpoint not found and use_latents was disabled')
-    
-    # Specify training parameters
+            print(f"Warning: VQ-VAE checkpoint {train_config['vqvae_autoencoder_ckpt_name']} not found.")
+
+    # Training parameters
     num_epochs = train_config['ldm_epochs']
     optimizer = Adam(model.parameters(), lr=train_config['ldm_lr'])
     criterion = torch.nn.MSELoss()
-    
-    # Load vae and freeze parameters ONLY if latents already not saved
-    if not im_dataset.use_latents:
-        assert vae is not None
-        for param in vae.parameters():
-            param.requires_grad = False
-    
-    # Run training
+
+    # Create task directory if it doesn't exist
+    if not os.path.exists(train_config['task_name']):
+        os.makedirs(train_config['task_name'])
+
     for epoch_idx in range(num_epochs):
+        start_time = time.time()
         losses = []
-        for data in tqdm(data_loader):
-            cond_input = None
-            if condition_config is not None:
-                im, cond_input = data
-            else:
-                im = data
+
+        for im, labels in tqdm(data_loader):
             optimizer.zero_grad()
             im = im.float().to(device)
-            if not im_dataset.use_latents:
+            labels = labels.to(device)
+
+            # Encode using VQ-VAE if not using precomputed latents
+            if not train_config['use_latents']:
                 with torch.no_grad():
                     im, _ = vae.encode(im)
-                    
-            ########### Handling Conditional Input ###########
-            if 'text' in condition_types:
-                with torch.no_grad():
-                    assert 'text' in cond_input, 'Conditioning Type Text but no text conditioning input present'
-                    validate_text_config(condition_config)
-                    text_condition = get_text_representation(cond_input['text'],
-                                                                 text_tokenizer,
-                                                                 text_model,
-                                                                 device)
-                    text_drop_prob = get_config_value(condition_config['text_condition_config'],
-                                                      'cond_drop_prob', 0.)
-                    text_condition = drop_text_condition(text_condition, im, empty_text_embed, text_drop_prob)
-                    cond_input['text'] = text_condition
-            if 'image' in condition_types:
-                assert 'image' in cond_input, 'Conditioning Type Image but no image conditioning input present'
-                validate_image_config(condition_config)
-                cond_input_image = cond_input['image'].to(device)
-                # Drop condition
-                im_drop_prob = get_config_value(condition_config['image_condition_config'],
-                                                      'cond_drop_prob', 0.)
-                cond_input['image'] = drop_image_condition(cond_input_image, im, im_drop_prob)
-            if 'class' in condition_types:
-                assert 'class' in cond_input, 'Conditioning Type Class but no class conditioning input present'
-                validate_class_config(condition_config)
-                class_condition = torch.nn.functional.one_hot(
-                    cond_input['class'],
-                    condition_config['class_condition_config']['num_classes']).to(device)
-                class_drop_prob = get_config_value(condition_config['class_condition_config'],
-                                                   'cond_drop_prob', 0.)
-                # Drop condition
-                cond_input['class'] = drop_class_condition(class_condition, class_drop_prob, im)
-            ################################################
-            
-            # Sample random noise
+
+            # Add noise
             noise = torch.randn_like(im).to(device)
-            
-            # Sample timestep
             t = torch.randint(0, diffusion_config['num_timesteps'], (im.shape[0],)).to(device)
-            
-            # Add noise to images according to timestep
             noisy_im = scheduler.add_noise(im, noise, t)
-            noise_pred = model(noisy_im, t, cond_input=cond_input)
+
+            # Prepare conditional input
+            cond_input = {
+                'class': torch.nn.functional.one_hot(labels, num_classes=4).float()
+            }
+
+            # Predict noise and calculate loss
+            noise_pred = model(noisy_im, t, cond_input)
             loss = criterion(noise_pred, noise)
             losses.append(loss.item())
+
+            # Backpropagate and optimize
             loss.backward()
             optimizer.step()
-        print('Finished epoch:{} | Loss : {:.4f}'.format(
-            epoch_idx + 1,
-            np.mean(losses)))
-        torch.save(model.state_dict(), os.path.join(train_config['task_name'],
-                                                    train_config['ldm_ckpt_name']))
-    
-    print('Done Training ...')
 
+        avg_loss = np.mean(losses)
+        print(f'Epoch {epoch_idx + 1}/{num_epochs} completed. Loss: {avg_loss:.4f}')
+        epoch_time = time.time() - start_time
+        print(f"Epoch duration: {epoch_time:.2f} seconds")
+
+        # Save model checkpoint every 5 epochs
+        if (epoch_idx + 1) % 5 == 0:
+            checkpoint_path = os.path.join(train_config['task_name'],
+                                          f'ldm_ckpt_epoch_{epoch_idx + 1}.pth')
+            torch.save(model.state_dict(), checkpoint_path)
+            print(f"Saved checkpoint: {checkpoint_path}")
+
+    # Save final model checkpoint
+    final_checkpoint_path = train_config['ldm_ckpt_name']
+    torch.save(model.state_dict(), final_checkpoint_path)
+    print(f'Training complete. Final model saved at {final_checkpoint_path}.')
 
 if __name__ == '__main__':
-    parser = argparse.ArgumentParser(description='Arguments for ddpm training')
-    parser.add_argument('--config', dest='config_path',
-                        default='config/celebhq_text_cond_clip.yaml', type=str)
+    parser = argparse.ArgumentParser(description='Train class-conditional DDPM with VQ-VAE latents')
+    parser.add_argument('--config', dest='config_path', default='config/Breast_cls_con.yaml', type=str)  # Updated default
     args = parser.parse_args()
     train(args)
+
+"""
+cd ~/StableDiffusion-PyTorch/
+python -m tools.train_ddpm_cond --config config/Breast_cls_con.yaml
+nohup python -m tools.train_ddpm_cond --config config/Breast_cls_con.yaml > train_ddpm_cond.log 2>&1 &
+
+"""

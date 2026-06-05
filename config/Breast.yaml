@@ -1,0 +1,88 @@
+dataset_config:
+  im_path: '/cta/users/undergrad2/StableDiffusion-PyTorch/data/Breast/Breast-img'  # Path to raw images
+  im_channels: 3  # Number of image channels (3 for RGB)
+  im_size: 256  # Image size for resizing
+  name: 'Breast'  # Dataset name
+
+diffusion_params:
+  num_timesteps: 1000  # Number of timesteps for DDPM
+  beta_start: 0.00085  # Start value for beta in noise schedule
+  beta_end: 0.012  # End value for beta in noise schedule
+
+ldm_params:
+  down_channels: [256, 384, 512, 768]  # Downsampling channels
+  mid_channels: [768, 512]  # Mid-layer channels
+  down_sample: [True, True, True]  # Downsampling steps
+  attn_down: [True, True, True]  # Attention layers in downsampling
+  time_emb_dim: 512  # Time embedding dimension
+  norm_channels: 32  # Normalization channels
+  num_heads: 16  # Number of attention heads
+  conv_out_channels: 128  # Output channels from the last convolution
+  num_down_layers: 2  # Number of downsampling layers
+  num_mid_layers: 2  # Number of mid-layer blocks
+  num_up_layers: 2  # Number of upsampling layers
+  condition_config:
+    condition_types: None  # Training is unconditional
+    class_condition_config:
+      cond_drop_prob: 0.1
+      class_condition_l: 11
+    text_condition_config:
+      text_embed_model: 'clip'
+      train_text_embed_model: False
+      text_embed_dim: 512
+      cond_drop_prob: 0.1
+    image_condition_config:
+      image_condition_input_channels: 18
+      image_condition_output_channels: 3
+      image_condition_h: 512
+      image_condition_w: 512
+      cond_drop_prob: 0.1
+
+autoencoder_params:
+  z_channels: 3  # Latent space dimensions
+  codebook_size: 8192  # Codebook size for VQ-VAE
+  down_channels: [64, 128, 256, 256]  # Downsampling channels
+  mid_channels: [256, 256]  # Mid-layer channels
+  down_sample: [True, True, True]  # Downsampling steps
+  attn_down: [False, False, False]  # Attention in downsampling
+  norm_channels: 32  # Normalization channels
+  num_heads: 4  # Number of attention heads
+  num_down_layers: 2  # Number of downsampling layers
+  num_mid_layers: 2  # Number of mid-layer blocks
+  num_up_layers: 2  # Number of upsampling layers
+  num_headblocks: 1  # Number of head blocks
+
+train_params:
+  seed: 1111  # Seed for reproducibility
+  task_name: '/cta/users/undergrad2/StableDiffusion-PyTorch/Breast_training'  # Task directory
+  ldm_batch_size: 16  # Batch size for DDPM
+  autoencoder_batch_size: 8  # Batch size for VQ-VAE
+  disc_start: 10  # Epoch to start discriminator
+  disc_weight: 0.5  # Weight for discriminator loss
+  codebook_weight: 1  # Weight for codebook loss
+  commitment_beta: 0.2  # Beta for commitment loss
+  perceptual_weight: 1  # Weight for perceptual loss
+  kl_weight: 0.000005  # Weight for KL divergence
+  ldm_epochs: 200  # Total epochs for DDPM
+  autoencoder_epochs: 100  # Total epochs for VQ-VAE
+  num_samples: 1  # Number of samples to generate
+  num_grid_rows: 1  # Number of rows in output image grids
+  ldm_lr: 0.000005  # Learning rate for DDPM
+  autoencoder_lr: 0.00001  # Learning rate for VQ-VAE
+  autoencoder_acc_steps: 4  # Gradient accumulation steps for VQ-VAE
+  autoencoder_img_save_steps: 256  # Save output images every 256 steps
+  use_latents: True  # Use precomputed latents for DDPM
+  save_latents: False  # Save latents during VQ-VAE training
+  cf_guidance_scale: 1.0  # Guidance scale for conditional generation
+  load_ckpt: True  # Load from checkpoint if available
+
+  # Latent directories
+  vqvae_latent_dir_name: '/cta/users/undergrad2/StableDiffusion-PyTorch/Breast_training/vqvae_latents'
+  vae_latent_dir_name: '/cta/users/undergrad2/StableDiffusion-PyTorch/Breast_training/vae_latents'
+
+  # Checkpoints
+  vqvae_autoencoder_ckpt_name: '/cta/users/undergrad2/StableDiffusion-PyTorch/Breast_training/vqvae_final_ckpt.pth'  # Final VQ-VAE checkpoint
+  vqvae_discriminator_ckpt_name: '/cta/users/undergrad2/StableDiffusion-PyTorch/Breast_training/vqvae_discriminator_final_ckpt.pth'  # Final VQ-VAE #discriminator checkpoint
+  vqvae_discriminator_ckpt_name: '/cta/users/undergrad2/StableDiffusion-PyTorch/Breast_training/vqvae_discriminator_ckpt.pth'
+  vae_discriminator_ckpt_name: '/cta/users/undergrad2/StableDiffusion-PyTorch/Breast_training/vae_discriminator_ckpt.pth'
+  ldm_ckpt_name: '/cta/users/undergrad2/StableDiffusion-PyTorch/Breast_training/ldm_ckpt_epoch_200.pth'

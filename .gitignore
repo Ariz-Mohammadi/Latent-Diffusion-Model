@@ -18,3 +18,54 @@ __pycache__
 
 # Ignore pickle files
 *.pkl
+# Ignore Python cache files
+*.pyc
+*.pyo
+
+# Ignore training logs and process files
+*.log
+*.pid
+
+# Ignore generated PyTorch tensors
+*.pt
+
+# Ignore generated output directories
+logs/
+samples/
+training_latents/
+
+# Ignore experiment checkpoint directories
+Breast_training*/
+
+# Ignore experiment checkpoint and output directories
+Breast_training*/
+checkpoints/
+outputs/
+runs/
+
+# Ignore additional checkpoint formats
+*.ckpt
+*.safetensors
+
+# Ignore additional generated tensor and array files
+*.npy
+*.npz
+
+# Ignore additional generated image formats
+*.bmp
+*.gif
+*.tif
+*.tiff
+*.webp
+
+# Ignore terminal and training output files
+*.out
+*.err
+*.txt
+
+# Keep dependency file available if it is restored later
+!requirements.txt
+
+# Ignore temporary scratch scripts
+k.py
+tools/tss.py
